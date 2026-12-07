@@ -3,10 +3,12 @@
 import { useMemo, useState } from "react";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
-import { Field } from "@/components/ui/Input";
+import { Field, Input } from "@/components/ui/Input";
 import MonthYearPicker from "@/components/calendar/MonthYearPicker";
 import { formatHours } from "@/lib/utils/projectCosts";
 import { monthKeyOf } from "@/lib/utils/projectMonths";
+import { formatDateKey, formatShortDate } from "@/lib/utils/date";
+import clsx from "@/lib/utils/clsx";
 import type { DayHours } from "@/lib/types/database.types";
 
 const SELECT_CLASS =
@@ -49,15 +51,26 @@ export default function SumHoursButton({ clients, projects }: SumHoursButtonProp
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth()); // 0-11
   const [clientId, setClientId] = useState(clients[0]?.id ?? "");
+  // Način seštevka: cel mesec ali poljubno časovno obdobje (od–do).
+  const [mode, setMode] = useState<"month" | "range">("month");
+  const [rangeFrom, setRangeFrom] = useState(() =>
+    formatDateKey(new Date(now.getFullYear(), now.getMonth(), 1))
+  );
+  const [rangeTo, setRangeTo] = useState(() => formatDateKey(now));
 
   const monthKey = `${year}-${String(month + 1).padStart(2, "0")}`;
+  const rangeInvalid = mode === "range" && (!rangeFrom || !rangeTo || rangeTo < rangeFrom);
 
-  // Ure stranke po dnevih dela v izbranem mesecu (ne glede na mesec obračuna).
+  // Ure stranke po dnevih dela v izbranem mesecu/obdobju (ne glede na mesec obračuna).
   const result = useMemo(() => {
+    const inPeriod = (d: string) =>
+      mode === "month"
+        ? monthKeyOf(d) === monthKey
+        : !rangeInvalid && d >= rangeFrom && d <= rangeTo;
     const rows = projects
       .filter((p) => p.client_id === clientId)
       .map((p) => {
-        const dates = p.work_dates.filter((d) => monthKeyOf(d) === monthKey);
+        const dates = p.work_dates.filter(inPeriod);
         const hours = dates.reduce((sum, d) => sum + (p.day_hours?.[d] ?? 0), 0);
         return { id: p.id, name: p.name, days: dates.length, hours };
       })
@@ -67,7 +80,7 @@ export default function SumHoursButton({ clients, projects }: SumHoursButtonProp
       hours: rows.reduce((sum, r) => sum + r.hours, 0),
       days: rows.reduce((sum, r) => sum + r.days, 0),
     };
-  }, [projects, clientId, monthKey]);
+  }, [projects, clientId, mode, monthKey, rangeFrom, rangeTo, rangeInvalid]);
 
   return (
     <>
@@ -85,19 +98,78 @@ export default function SumHoursButton({ clients, projects }: SumHoursButtonProp
 
       <Modal open={open} onClose={() => setOpen(false)} title="Seštej ure">
         <div className="space-y-4">
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">
-              Mesec
-            </label>
-            <MonthYearPicker
-              year={year}
-              month={month}
-              onChange={(y, m) => {
-                setYear(y);
-                setMonth(m);
-              }}
-            />
+          <div
+            role="tablist"
+            aria-label="Način seštevka"
+            className="grid grid-cols-2 gap-1 rounded-md bg-gray-100 p-1 dark:bg-gray-800"
+          >
+            {(
+              [
+                ["month", "Mesec"],
+                ["range", "Obdobje"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={mode === value}
+                onClick={() => setMode(value)}
+                className={clsx(
+                  "rounded px-3 py-1.5 text-sm font-medium transition-colors",
+                  mode === value
+                    ? "bg-white text-gray-900 shadow-sm dark:bg-gray-700 dark:text-gray-100"
+                    : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+                )}
+              >
+                {label}
+              </button>
+            ))}
           </div>
+
+          {mode === "month" ? (
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                Mesec
+              </label>
+              <MonthYearPicker
+                year={year}
+                month={month}
+                onChange={(y, m) => {
+                  setYear(y);
+                  setMonth(m);
+                }}
+              />
+            </div>
+          ) : (
+            <div>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Od" htmlFor="sum-hours-from">
+                  <Input
+                    id="sum-hours-from"
+                    type="date"
+                    value={rangeFrom}
+                    max={rangeTo || undefined}
+                    onChange={(e) => setRangeFrom(e.target.value)}
+                  />
+                </Field>
+                <Field label="Do" htmlFor="sum-hours-to">
+                  <Input
+                    id="sum-hours-to"
+                    type="date"
+                    value={rangeTo}
+                    min={rangeFrom || undefined}
+                    onChange={(e) => setRangeTo(e.target.value)}
+                  />
+                </Field>
+              </div>
+              {rangeInvalid && (
+                <p className="mt-1 text-xs text-red-600 dark:text-red-400">
+                  Datum „do“ mora biti enak ali za datumom „od“.
+                </p>
+              )}
+            </div>
+          )}
 
           <Field label="Partner" htmlFor="sum-hours-client">
             <select
@@ -115,7 +187,13 @@ export default function SumHoursButton({ clients, projects }: SumHoursButtonProp
           </Field>
 
           <div className="rounded-md border border-gray-200 border-l-4 border-l-blue-500 bg-white p-3 dark:border-gray-800 dark:border-l-blue-500 dark:bg-gray-900">
-            <p className="text-xs text-gray-500 dark:text-gray-400">Skupaj ur v mesecu</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              {mode === "month"
+                ? "Skupaj ur v mesecu"
+                : rangeInvalid
+                  ? "Skupaj ur v obdobju"
+                  : `Skupaj ur ${formatShortDate(rangeFrom)} – ${formatShortDate(rangeTo)}`}
+            </p>
             <p className="text-xl font-semibold text-gray-900 dark:text-gray-100">
               {formatHours(result.hours)}
             </p>
@@ -137,7 +215,9 @@ export default function SumHoursButton({ clients, projects }: SumHoursButtonProp
               </ul>
             ) : (
               <p className="mt-2 text-sm text-gray-400 dark:text-gray-500">
-                Ta mesec ni dela za tega partnerja.
+                {mode === "month"
+                  ? "Ta mesec ni dela za tega partnerja."
+                  : "V tem obdobju ni dela za tega partnerja."}
               </p>
             )}
           </div>
