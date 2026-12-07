@@ -60,6 +60,12 @@ function mealNoteFor(dateKey: string): string {
   return `Malica ${Number(d)}. ${Number(m)}.`;
 }
 
+/** Ali je postavka malica za dan (opomba z ali brez kraja dela). */
+function isMealNoteFor(note: string | null, dateKey: string): boolean {
+  const base = mealNoteFor(dateKey);
+  return note === base || (note ?? "").startsWith(`${base} – `);
+}
+
 function ChevronLeftIcon() {
   return (
     <svg
@@ -90,6 +96,7 @@ export default function QuickHoursMenu({ onSaved }: { onSaved: () => void }) {
   const [km, setKm] = useState("");
   const [shared, setShared] = useState(false);
   const [meal, setMeal] = useState("");
+  const [place, setPlace] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -167,8 +174,13 @@ export default function QuickHoursMenu({ onSaved }: { onSaved: () => void }) {
     setShared(
       existingKm ? (project.fuel_shared_dates ?? []).includes(todayKey) : false
     );
-    const mealItem = (project.cost_items ?? []).find((i) => i.note === mealNoteFor(todayKey));
+    const mealItem = (project.cost_items ?? []).find((i) => isMealNoteFor(i.note, todayKey));
     setMeal(mealItem ? String(mealItem.amount).replace(".", ",") : "");
+    setPlace(
+      mealItem?.note && mealItem.note !== mealNoteFor(todayKey)
+        ? mealItem.note.slice(mealNoteFor(todayKey).length + 3)
+        : ""
+    );
     setStep("hours");
   }
 
@@ -212,6 +224,7 @@ export default function QuickHoursMenu({ onSaved }: { onSaved: () => void }) {
         km: parseNum(km),
         shared,
         meal: parseNum(meal),
+        place,
       });
       if (result.error) {
         setError(result.error);
@@ -440,6 +453,22 @@ export default function QuickHoursMenu({ onSaved }: { onSaved: () => void }) {
                       className={INPUT_CLASS}
                     />
                   </div>
+                  <div>
+                    <label
+                      htmlFor="quick-place"
+                      className="mb-1 block text-xs text-gray-500 dark:text-gray-400"
+                    >
+                      Kraj dela (neobvezno)
+                    </label>
+                    <input
+                      id="quick-place"
+                      placeholder="npr. Kranj"
+                      maxLength={100}
+                      value={place}
+                      onChange={(e) => setPlace(e.target.value)}
+                      className={INPUT_CLASS}
+                    />
+                  </div>
                   <div className="flex gap-2">
                     <Button
                       type="button"
@@ -447,6 +476,7 @@ export default function QuickHoursMenu({ onSaved }: { onSaved: () => void }) {
                       className="flex-1"
                       onClick={() => {
                         setMeal("");
+                        setPlace("");
                         goTo("confirm");
                       }}
                     >
@@ -484,6 +514,14 @@ export default function QuickHoursMenu({ onSaved }: { onSaved: () => void }) {
                           : "–"}
                       </dd>
                     </div>
+                    {parseNum(meal) > 0 && place.trim() && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-gray-500 dark:text-gray-400">Kraj dela</dt>
+                        <dd className="min-w-0 truncate text-gray-900 dark:text-gray-100">
+                          {place.trim()}
+                        </dd>
+                      </div>
+                    )}
                   </dl>
                   <Button type="submit" disabled={pending} className="w-full">
                     {pending ? "Shranjujem …" : "Potrdi vpis"}

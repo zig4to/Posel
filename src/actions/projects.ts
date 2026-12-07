@@ -407,17 +407,20 @@ export type QuickDayEntryInput = {
   shared: boolean;
   /** Strošek malice v EUR; 0 = brez malice. */
   meal: number;
+  /** Kraj dela (zapiše se k postavki malice); prazno = brez. */
+  place?: string;
 };
 
 /**
  * Poenostavljen dnevni vpis: ure + km (z oznako ½) + malica naenkrat.
- * Malica se zapiše kot postavka stroškov z opombo "Malica D. M.", ob ponovnem
- * vpisu za isti dan se nadomesti.
+ * Malica se zapiše kot postavka stroškov z opombo "Malica D. M." (s krajem dela:
+ * "Malica D. M. – Kraj"), ob ponovnem vpisu za isti dan se nadomesti.
  */
 export async function quickDayEntryAction(
   input: QuickDayEntryInput
 ): Promise<ProjectActionResult> {
   const { id, date, hours, km, shared, meal } = input;
+  const place = (input.place ?? "").trim().slice(0, 100);
   if (!DATE_RE.test(date)) return { error: "Neveljaven datum." };
   if (!(hours >= 0 && hours <= 24)) return { error: "Ure morajo biti med 0 in 24." };
   if (!(km >= 0 && km <= 5000)) return { error: "Neveljavno število km." };
@@ -449,8 +452,15 @@ export async function quickDayEntryAction(
 
   const [, m, d] = date.split("-");
   const mealNote = `Malica ${Number(d)}. ${Number(m)}.`;
-  const cost_items = (project.cost_items ?? []).filter((item) => item.note !== mealNote);
-  if (meal > 0) cost_items.push({ amount: Math.round(meal * 100) / 100, note: mealNote });
+  const cost_items = (project.cost_items ?? []).filter(
+    (item) => item.note !== mealNote && !(item.note ?? "").startsWith(`${mealNote} – `)
+  );
+  if (meal > 0) {
+    cost_items.push({
+      amount: Math.round(meal * 100) / 100,
+      note: place ? `${mealNote} – ${place}` : mealNote,
+    });
+  }
 
   const revenue = hourlyRevenue(project, day_hours);
   const { error } = await supabase
