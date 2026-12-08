@@ -68,6 +68,28 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+/** Delež dela projekta v mesecu (0–1): po urah, če so vpisane, sicer po dnevih. */
+export function projectMonthWeight(
+  project: Pick<Project, "work_dates" | "day_hours">,
+  key: string
+): number {
+  const monthDates = project.work_dates.filter((d) => monthKeyOf(d) === key);
+  const totalHours = sumDayHours(project.day_hours);
+  if (totalHours > 0) {
+    const hours = monthDates.reduce((sum, d) => sum + (project.day_hours?.[d] ?? 0), 0);
+    return hours / totalHours;
+  }
+  return project.work_dates.length > 0 ? monthDates.length / project.work_dates.length : 0;
+}
+
+/** Del priliva projekta, ki odpade na dneve dela v danem mesecu. */
+export function projectMonthRevenue(
+  project: Pick<Project, "work_dates" | "day_hours" | "revenue">,
+  key: string
+): number {
+  return round2(project.revenue * projectMonthWeight(project, key));
+}
+
 /**
  * Informativni del projekta, ki pade v dani mesec (po dnevih dela) - ne glede
  * na mesec obračuna. Priliv (vključno z dodatnimi storitvami) in ostali
@@ -76,14 +98,8 @@ function round2(n: number): number {
  */
 export function projectMonthShare(project: ProjectShareFields, key: string): ProjectMonthShare {
   const monthDates = project.work_dates.filter((d) => monthKeyOf(d) === key);
-  const totalHours = sumDayHours(project.day_hours);
   const hours = monthDates.reduce((sum, d) => sum + (project.day_hours?.[d] ?? 0), 0);
-  const weight =
-    totalHours > 0
-      ? hours / totalHours
-      : project.work_dates.length > 0
-        ? monthDates.length / project.work_dates.length
-        : 0;
+  const weight = projectMonthWeight(project, key);
 
   const monthKm = payableKm(project.day_km, project.fuel_shared_dates, monthDates);
   const fuel =

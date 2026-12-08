@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type {
   Client,
@@ -10,7 +10,9 @@ import type {
   ProjectWithClient,
 } from "@/lib/types/database.types";
 import {
+  autoSaveProjectAction,
   createProjectAction,
+  saveProjectDayPlacesAction,
   saveProjectItemsAction,
   updateProjectAction,
   type ProjectInput,
@@ -22,6 +24,7 @@ import {
   ClockIcon,
   EuroIcon,
   FuelIcon,
+  MapPinIcon,
   NoteIcon,
   PlusCircleIcon,
   ReceiptIcon,
@@ -30,6 +33,12 @@ import {
 import MonthYearPicker from "@/components/calendar/MonthYearPicker";
 import MonthDayPicker from "@/components/projects/MonthDayPicker";
 import ItemRows, { EMPTY_ITEM, type ItemFields } from "@/components/projects/ItemRows";
+import { mealItemDate, mealNoteFor, mealPlace } from "@/lib/utils/meal";
+import PlaceRows, {
+  placeRowsFrom,
+  toDayPlaces,
+  type PlaceFields,
+} from "@/components/projects/PlaceRows";
 import { formatEUR } from "@/lib/utils/currency";
 import { createClient } from "@/lib/supabase/client";
 import { getProjectsInRange } from "@/lib/data/projects";
@@ -109,21 +118,29 @@ function AutoSaveHint({
   );
 }
 
-function initialItems(items: CostItem[] | undefined): ItemFields[] {
+function initialItems(items: CostItem[] | undefined, workDates: string[] = []): ItemFields[] {
   if (items && items.length > 0) {
     return items.map((item) => ({
       amount: String(item.amount),
       note: item.note ?? "",
+      date: mealItemDate(item, workDates),
     }));
   }
   return [EMPTY_ITEM];
 }
 
+/**
+ * Postavka z datumom (malica) dobi opombo "Malica D. M." (z ohranjenim krajem
+ * dela), da se prikaže tudi na kartici projekta; brez datuma ostane opomba.
+ */
 function toCostItems(items: ItemFields[]): CostItem[] {
-  return items.map((item) => ({
-    amount: Number(item.amount) || 0,
-    note: item.note.trim() || null,
-  }));
+  return items.map((item) => {
+    const amount = Number(item.amount) || 0;
+    if (item.date) {
+      return { amount, note: mealNoteFor(item.date, mealPlace(item.note)), date: item.date };
+    }
+    return { amount, note: item.note.trim() || null };
+  });
 }
 
 /** Na računalniku (md+) se višina opombe prilagodi vsebini. */
@@ -197,7 +214,7 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
     () => new Set(project?.work_dates ?? [])
   );
   const [costItems, setCostItems] = useState<ItemFields[]>(() =>
-    initialItems(project?.cost_items)
+    initialItems(project?.cost_items, project?.work_dates)
   );
   const [extraItems, setExtraItems] = useState<ItemFields[]>(() =>
     initialItems(project?.extra_items)
@@ -257,6 +274,12 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
   // Dnevi z odprtim poljem za opombo (privzeto so opombe zaprte za gumbom).
   const [openNotes, setOpenNotes] = useState<Set<string>>(() => new Set());
   const [note, setNote] = useState(project?.note ?? "");
+  const [placeRows, setPlaceRows] = useState<PlaceFields[]>(() =>
+    placeRowsFrom(project?.day_places)
+  );
+  const [placesSaved, setPlacesSaved] = useState<{ message: string; error?: boolean } | null>(
+    null
+  );
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   // Stanje sprotnega shranjevanja postavk ob kliku na "+" (samo pri urejanju).
@@ -273,6 +296,14 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
       result.error
         ? { field, message: result.error, error: true }
         : { field, message: "Shranjeno" }
+    );
+  }
+
+  async function autoSavePlaces(rows: PlaceFields[]) {
+    if (!project) return;
+    const result = await saveProjectDayPlacesAction(project.id, toDayPlaces(rows));
+    setPlacesSaved(
+      result.error ? { message: result.error, error: true } : { message: "Shranjeno" }
     );
   }
 
@@ -350,7 +381,9 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
       options.push(billingMonth);
       options.sort();
     }
-    return options;
+    // Samodejni mesec (zadnji mesec dela) je že prva možnost - brez podvajanja.
+    const auto = selectedMonths[selectedMonths.length - 1];
+    return options.filter((key) => key !== auto);
   }, [selectedMonths, billingMonth]);
 
   // Gorivo: km po izbranih dnevih × poraba × cena dizla.
@@ -539,16 +572,13 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
     });
   }
 
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-
+  /** Sestavi podatke projekta iz obrazca ali vrne napako validacije. */
+  function buildInput(): { input: ProjectInput; error?: undefined } | { error: string } {
     // Na projekt: ur in urne postavke ne shranjujemo.
     const day_hours: Record<string, number> = {};
     if (billing === "hourly") {
       if (hourlyRate.trim() === "" || !(rateNum >= 0)) {
-        setError("Vnesi ceno na uro.");
-        return;
+        return { error: "Vnesi ceno na uro." };
       }
       for (const date of selectedDates) {
         const hours = Number(dayHours[date]) || 0;
@@ -563,8 +593,7 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
     }
     const hasFuel = Object.keys(day_km).length > 0;
     if (hasFuel && !(fuelPriceNum > 0)) {
-      setError("Vnesi ceno dizla.");
-      return;
+      return { error: "Vnesi ceno dizla." };
     }
 
     const day_times: DayTimes = {};
@@ -574,8 +603,9 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
       const time = showTimes ? dayTimes[date] : undefined;
       if (time && (time.start || time.end)) {
         if (time.start && time.end && time.end <= time.start) {
-          setError(`${formatDayLabel(date, true)}: čas konca mora biti za časom začetka.`);
-          return;
+          return {
+            error: `${formatDayLabel(date, true)}: čas konca mora biti za časom začetka.`,
+          };
         }
         day_times[date] = { start: time.start || null, end: time.end || null };
       }
@@ -597,10 +627,53 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
       fuel_shared_dates: [...sharedDates].filter((d) => day_km[d] > 0),
       day_times,
       day_notes,
+      day_places: toDayPlaces(placeRows),
       revenue: effectiveRevenue,
       billing_month: billingMonth || null,
       note: note.trim() || null,
     };
+    return { input };
+  }
+
+  // Sprotno shranjevanje (samo pri urejanju obstoječega projekta): po vsaki
+  // spremembi se projekt shrani z zamikom, brez preusmeritve.
+  const draft = project ? buildInput() : null;
+  const draftKey = draft ? JSON.stringify(draft) : "";
+  const savedKeyRef = useRef(draftKey);
+  const saveSeqRef = useRef(0);
+  const [autoSave, setAutoSave] = useState<{ message: string; error?: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!project || !draft || draftKey === savedKeyRef.current) return;
+    // Neveljaven obrazec se ne shrani; napaka se prikaže pod obrazcem.
+    if (draft.error !== undefined) return;
+    const input = draft.input;
+    const timer = setTimeout(async () => {
+      const seq = ++saveSeqRef.current;
+      setAutoSave({ message: "Shranjujem …" });
+      const result = await autoSaveProjectAction(project.id, input);
+      if (seq !== saveSeqRef.current) return; // medtem se je začelo novejše shranjevanje
+      if (result.error) {
+        setAutoSave({ message: result.error, error: true });
+      } else {
+        savedKeyRef.current = draftKey;
+        setAutoSave({ message: "Shranjeno" });
+      }
+    }, 800);
+    return () => clearTimeout(timer);
+    // draft je izpeljan iz draftKey
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey, project]);
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    const built = buildInput();
+    if (built.error !== undefined) {
+      setError(built.error);
+      return;
+    }
+    const input = built.input;
 
     startTransition(async () => {
       const result = project
@@ -668,7 +741,9 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
                   id="billing_month"
                   aria-label="Mesec obračuna"
                   title="Mesec obračuna: priliv in stroški projekta se v pregledu financ štejejo v ta mesec."
-                  value={billingMonth}
+                  value={
+                    billingMonth === selectedMonths[selectedMonths.length - 1] ? "" : billingMonth
+                  }
                   onChange={(e) => setBillingMonth(e.target.value)}
                   className="h-[22px] cursor-pointer rounded-md border border-gray-300 bg-white px-2 py-0 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:[color-scheme:dark]"
                 >
@@ -939,14 +1014,13 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
       >
         <Collapsible
           nested
-          title="Gorivo (dizel)"
+          title="Gorivo"
           icon={<FuelIcon />}
           summary={
             totalKm > 0
               ? `${formatKm(totalKm)} · ${formatEUR(totalFuelCost)}`
               : formatEUR(0)
           }
-          defaultOpen={totalKm > 0}
         >
           <div className="grid grid-cols-2 gap-2">
             <Field label="Poraba (l/100 km)" htmlFor="fuel_consumption">
@@ -1185,20 +1259,48 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
 
         <Collapsible
           nested
-          title="Ostali stroški"
+          title="Malica"
           icon={<ReceiptIcon />}
           summary={formatEUR(otherCosts)}
-          defaultOpen={otherCosts > 0}
         >
           <ItemRows
             items={costItems}
             onChange={setCostItems}
             idPrefix="cost"
-            itemLabel="stroška"
+            itemLabel="malice"
+            withDate
             onAdd={project ? (items) => autoSaveItems("cost_items", items) : undefined}
           />
           <AutoSaveHint state={itemsSaved} field="cost_items" />
         </Collapsible>
+      </Collapsible>
+
+      {/* Kraj dela po dnevih: kraj + datum, enako kot malica. */}
+      <Collapsible
+        title="Kraj dela"
+        icon={<MapPinIcon />}
+        summary={(() => {
+          const count = Object.keys(toDayPlaces(placeRows)).length;
+          return count > 0 ? `${count} ${daysWord(count)}` : undefined;
+        })()}
+      >
+        <PlaceRows
+          rows={placeRows}
+          onChange={setPlaceRows}
+          onAdd={project ? autoSavePlaces : undefined}
+        />
+        {placesSaved && (
+          <p
+            className={clsx(
+              "text-xs",
+              placesSaved.error
+                ? "text-red-600 dark:text-red-400"
+                : "text-green-600 dark:text-green-400"
+            )}
+          >
+            {placesSaved.message}
+          </p>
+        )}
       </Collapsible>
 
       {/* Dodatne storitve: zaračunane poleg osnovnega obračuna, prištejejo se prilivu. */}
@@ -1262,6 +1364,26 @@ export default function ProjectForm({ clients, project, dieselPrice }: ProjectFo
       </div>
 
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {!error && draft?.error !== undefined ? (
+        <p role="status" className="text-xs text-red-600 dark:text-red-400">
+          Ni shranjeno: {draft?.error}
+        </p>
+      ) : (
+        !error &&
+        autoSave && (
+          <p
+            role="status"
+            className={clsx(
+              "text-xs",
+              autoSave.error
+                ? "text-red-600 dark:text-red-400"
+                : "text-gray-500 dark:text-gray-400"
+            )}
+          >
+            {autoSave.message}
+          </p>
+        )
+      )}
 
       <div className="flex gap-2">
         <Button

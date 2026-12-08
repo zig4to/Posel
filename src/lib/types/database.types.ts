@@ -5,6 +5,8 @@
 export type CostItem = {
   amount: number;
   note: string | null;
+  /** Dan "YYYY-MM-DD", na katerega se strošek nanaša (malica). */
+  date?: string | null;
 };
 
 /** Ure po dnevih projekta: "YYYY-MM-DD" -> število ur. */
@@ -16,6 +18,8 @@ export type DayTime = { start: string | null; end: string | null };
 export type DayTimes = Record<string, DayTime>;
 /** Opomba po dnevih projekta: { "YYYY-MM-DD": "besedilo" }. */
 export type DayNotes = Record<string, string>;
+/** Kraj dela po dnevih: { "YYYY-MM-DD": "kraj" }. */
+export type DayPlaces = Record<string, string>;
 
 export type Database = {
   public: {
@@ -130,6 +134,7 @@ export type Database = {
           day_km: DayKm;
           day_times: DayTimes;
           day_notes: DayNotes;
+          day_places: DayPlaces;
           fuel_consumption: number | null;
           fuel_price: number | null;
           /** Dnevi z deljenim stroškom goriva (½). */
@@ -154,6 +159,7 @@ export type Database = {
           day_km?: DayKm;
           day_times?: DayTimes;
           day_notes?: DayNotes;
+          day_places?: DayPlaces;
           fuel_consumption?: number | null;
           fuel_price?: number | null;
           fuel_shared_dates?: string[];
@@ -176,6 +182,7 @@ export type Database = {
           day_km?: DayKm;
           day_times?: DayTimes;
           day_notes?: DayNotes;
+          day_places?: DayPlaces;
           fuel_consumption?: number | null;
           fuel_price?: number | null;
           fuel_shared_dates?: string[];

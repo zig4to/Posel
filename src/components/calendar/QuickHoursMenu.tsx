@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
 import type { CSSProperties } from "react";
+import { useRouter } from "next/navigation";
 import type { ProjectWithClient } from "@/lib/types/database.types";
 import { ColorDot } from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -10,10 +11,11 @@ import { createClient } from "@/lib/supabase/client";
 import { getProjectsInRange } from "@/lib/data/projects";
 import { quickDayEntryAction } from "@/actions/projects";
 import { formatDateKey, getMonthRange } from "@/lib/utils/date";
+import { isMealItemFor, mealPlace } from "@/lib/utils/meal";
 import { FUEL_ROUTES, formatHours, formatKm } from "@/lib/utils/projectCosts";
 
 /** Pogoste vrednosti za hiter izbor. */
-const QUICK_HOURS = [4, 6, 8, 10];
+const QUICK_HOURS = [6, 7, 8, 9, 10];
 
 const INPUT_CLASS =
   "w-full min-w-0 rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100";
@@ -54,18 +56,6 @@ function parseNum(value: string): number {
   return value.trim() ? Number(value.replace(",", ".")) : 0;
 }
 
-/** Opomba postavke malice za dan (mora ustrezati akciji na strežniku). */
-function mealNoteFor(dateKey: string): string {
-  const [, m, d] = dateKey.split("-");
-  return `Malica ${Number(d)}. ${Number(m)}.`;
-}
-
-/** Ali je postavka malica za dan (opomba z ali brez kraja dela). */
-function isMealNoteFor(note: string | null, dateKey: string): boolean {
-  const base = mealNoteFor(dateKey);
-  return note === base || (note ?? "").startsWith(`${base} – `);
-}
-
 function ChevronLeftIcon() {
   return (
     <svg
@@ -87,7 +77,16 @@ function ChevronLeftIcon() {
  * Hiter vpis ur za današnji dan: najprej izbira projekta (samo projekti
  * tekočega meseca), nato vpis ur. Ure se zapišejo izbranemu projektu za danes.
  */
-export default function QuickHoursMenu({ onSaved }: { onSaved: () => void }) {
+export default function QuickHoursMenu({
+  onSaved,
+  compact = false,
+}: {
+  /** Brez povratnega klica se po shranjevanju osveži strežniška stran. */
+  onSaved?: () => void;
+  /** Nižji gumb (h-8), da se ujema z gumbi v glavi strani Projekti. */
+  compact?: boolean;
+}) {
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<ProjectWithClient[] | null>(null);
   const [selected, setSelected] = useState<ProjectWithClient | null>(null);
@@ -174,13 +173,9 @@ export default function QuickHoursMenu({ onSaved }: { onSaved: () => void }) {
     setShared(
       existingKm ? (project.fuel_shared_dates ?? []).includes(todayKey) : false
     );
-    const mealItem = (project.cost_items ?? []).find((i) => isMealNoteFor(i.note, todayKey));
+    const mealItem = (project.cost_items ?? []).find((i) => isMealItemFor(i, todayKey));
     setMeal(mealItem ? String(mealItem.amount).replace(".", ",") : "");
-    setPlace(
-      mealItem?.note && mealItem.note !== mealNoteFor(todayKey)
-        ? mealItem.note.slice(mealNoteFor(todayKey).length + 3)
-        : ""
-    );
+    setPlace(project.day_places?.[todayKey] ?? (mealItem ? mealPlace(mealItem.note) : ""));
     setStep("hours");
   }
 
@@ -231,7 +226,8 @@ export default function QuickHoursMenu({ onSaved }: { onSaved: () => void }) {
         return;
       }
       setOpen(false);
-      onSaved();
+      if (onSaved) onSaved();
+      else router.refresh();
     });
   }
 
@@ -242,7 +238,10 @@ export default function QuickHoursMenu({ onSaved }: { onSaved: () => void }) {
         onClick={toggleOpen}
         aria-label="Vpiši ure"
         title="Vpiši ure za danes"
-        className="inline-flex flex-shrink-0 items-center gap-1.5 rounded-md border border-gray-300 bg-white px-2 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 max-sm:w-9 max-sm:justify-center max-sm:px-0 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 sm:gap-2 sm:px-3"
+        className={clsx(
+          "inline-flex flex-shrink-0 items-center gap-1.5 rounded-md border border-gray-300 bg-white px-2 text-sm font-medium text-gray-700 hover:bg-gray-50 max-sm:justify-center max-sm:px-0 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 sm:gap-2 sm:px-3",
+          compact ? "h-8 max-sm:w-8" : "py-2 max-sm:w-9"
+        )}
       >
         <ClockPlusIcon />
         <span className="hidden sm:inline">Vpiši ure</span>
@@ -514,7 +513,7 @@ export default function QuickHoursMenu({ onSaved }: { onSaved: () => void }) {
                           : "–"}
                       </dd>
                     </div>
-                    {parseNum(meal) > 0 && place.trim() && (
+                    {place.trim() && (
                       <div className="flex justify-between gap-2">
                         <dt className="text-gray-500 dark:text-gray-400">Kraj dela</dt>
                         <dd className="min-w-0 truncate text-gray-900 dark:text-gray-100">

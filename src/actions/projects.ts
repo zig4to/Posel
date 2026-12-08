@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { isMealItemFor, mealNoteFor } from "@/lib/utils/meal";
 import {
   hourlyRevenue,
   hoursBetween,
@@ -15,6 +16,7 @@ import type {
   DayHours,
   DayKm,
   DayNotes,
+  DayPlaces,
   DayTimes,
 } from "@/lib/types/database.types";
 
@@ -36,6 +38,8 @@ export type ProjectInput = {
   day_times: DayTimes;
   /** Opomba po dnevih. */
   day_notes: DayNotes;
+  /** Kraj dela po dnevih (kot malica: kateri koli dan). */
+  day_places: DayPlaces;
   revenue: number;
   /** Mesec obračuna "YYYY-MM"; null = mesec zadnjega delovnega dne. */
   billing_month: string | null;
@@ -50,8 +54,13 @@ function normalizeDates(dates: string[]): string[] {
 
 // Odstrani prazne postavke (brez zneska in brez opombe), ki jih je uporabnik
 // pustil neizpolnjene po kliku na "+".
+// Neveljaven datum postavke se zavrže (postavka ostane brez datuma).
 function cleanCostItems(items: CostItem[]): CostItem[] {
-  return items.filter((item) => item.amount > 0 || (item.note && item.note.trim()));
+  return items
+    .filter((item) => item.amount > 0 || (item.note && item.note.trim()))
+    .map(({ amount, note, date }) =>
+      date && DATE_RE.test(date) ? { amount, note, date } : { amount, note }
+    );
 }
 
 // Obdrži vrednosti (ure/km) samo za izbrane dni projekta in samo vnose > 0.
@@ -80,6 +89,16 @@ function cleanDayTimes(values: DayTimes, workDates: string[]): DayTimes {
     const start = isValidTime(time?.start) ? time.start : null;
     const end = isValidTime(time?.end) ? time.end : null;
     if (dates.has(date) && (start || end)) result[date] = { start, end };
+  }
+  return result;
+}
+
+// Kraj dela: veljaven datum in neprazno besedilo (do 100 znakov).
+function cleanDayPlaces(values: DayPlaces | undefined): DayPlaces {
+  const result: DayPlaces = {};
+  for (const [date, place] of Object.entries(values ?? {})) {
+    const text = typeof place === "string" ? place.trim().slice(0, 100) : "";
+    if (DATE_RE.test(date) && text) result[date] = text;
   }
   return result;
 }
@@ -163,6 +182,7 @@ export async function createProjectAction(
     fuel_shared_dates: cleanSharedDates(input),
     day_times: cleanDayTimes(input.day_times, input.work_dates),
     day_notes: cleanDayNotes(input.day_notes, input.work_dates),
+    day_places: cleanDayPlaces(input.day_places),
     revenue: input.revenue,
     billing_month: input.billing_month,
     note: input.note,
@@ -177,6 +197,16 @@ export async function createProjectAction(
 }
 
 export async function updateProjectAction(
+  id: string,
+  input: ProjectInput
+): Promise<ProjectActionResult> {
+  const result = await autoSaveProjectAction(id, input);
+  if (result.error) return result;
+  redirect("/projekti");
+}
+
+/** Shrani projekt brez preusmeritve (sprotno shranjevanje obrazca). */
+export async function autoSaveProjectAction(
   id: string,
   input: ProjectInput
 ): Promise<ProjectActionResult> {
@@ -200,6 +230,7 @@ export async function updateProjectAction(
       fuel_shared_dates: cleanSharedDates(input),
       day_times: cleanDayTimes(input.day_times, input.work_dates),
       day_notes: cleanDayNotes(input.day_notes, input.work_dates),
+      day_places: cleanDayPlaces(input.day_places),
       revenue: input.revenue,
       billing_month: input.billing_month,
       note: input.note,
@@ -211,7 +242,7 @@ export async function updateProjectAction(
   }
 
   revalidatePath("/projekti");
-  redirect("/projekti");
+  return {};
 }
 
 /**
@@ -251,6 +282,21 @@ export async function saveProjectItemsAction(
     if (error) return { error: "Napaka pri shranjevanju: " + error.message };
   }
 
+  revalidatePath("/projekti");
+  return {};
+}
+
+/** Sprotno shrani kraj dela po dnevih (ob kliku na "+" v obrazcu). */
+export async function saveProjectDayPlacesAction(
+  id: string,
+  places: DayPlaces
+): Promise<ProjectActionResult> {
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("projects")
+    .update({ day_places: cleanDayPlaces(places) })
+    .eq("id", id);
+  if (error) return { error: "Napaka pri shranjevanju: " + error.message };
   revalidatePath("/projekti");
   return {};
 }
@@ -430,7 +476,7 @@ export async function quickDayEntryAction(
   const { data: project, error: readError } = await supabase
     .from("projects")
     .select(
-      "client_id, work_dates, day_hours, day_km, fuel_shared_dates, day_times, day_notes, hourly_rate, extra_items, cost_items"
+      "client_id, work_dates, day_hours, day_km, fuel_shared_dates, day_times, day_notes, hourly_rate, extra_items, cost_items, day_places"
     )
     .eq("id", id)
     .single();
@@ -450,17 +496,19 @@ export async function quickDayEntryAction(
   if (km > 0 && shared) sharedSet.add(date);
   else sharedSet.delete(date);
 
-  const [, m, d] = date.split("-");
-  const mealNote = `Malica ${Number(d)}. ${Number(m)}.`;
-  const cost_items = (project.cost_items ?? []).filter(
-    (item) => item.note !== mealNote && !(item.note ?? "").startsWith(`${mealNote} – `)
-  );
+  const cost_items = (project.cost_items ?? []).filter((item) => !isMealItemFor(item, date));
   if (meal > 0) {
     cost_items.push({
       amount: Math.round(meal * 100) / 100,
-      note: place ? `${mealNote} – ${place}` : mealNote,
+      note: mealNoteFor(date, place),
+      date,
     });
   }
+
+  // Kraj dela dneva se ob ponovnem vpisu nadomesti (prazno = izbriše).
+  const day_places: DayPlaces = { ...(project.day_places ?? {}) };
+  if (place) day_places[date] = place;
+  else delete day_places[date];
 
   const revenue = hourlyRevenue(project, day_hours);
   const { error } = await supabase
@@ -471,6 +519,7 @@ export async function quickDayEntryAction(
       day_km,
       fuel_shared_dates: normalizeDates([...sharedSet]),
       cost_items,
+      day_places,
       ...(revenue === null ? {} : { revenue }),
     })
     .eq("id", id);

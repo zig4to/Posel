@@ -3,7 +3,8 @@
 import { Input } from "@/components/ui/Input";
 import Button from "@/components/ui/Button";
 
-export type ItemFields = { amount: string; note: string };
+/** `date` se uporablja le v načinu z datumom (malica): "YYYY-MM-DD" ali "". */
+export type ItemFields = { amount: string; note: string; date?: string };
 
 export const EMPTY_ITEM: ItemFields = { amount: "", note: "" };
 
@@ -17,6 +18,8 @@ type ItemRowsProps = {
   notePlaceholder?: string;
   /** Klic ob kliku na "+" s trenutnimi postavkami (pred dodano prazno vrstico). */
   onAdd?: (items: ItemFields[]) => void;
+  /** Desno polje je datum dneva namesto opombe. */
+  withDate?: boolean;
 };
 
 /** Seznam postavk znesek + opomba z gumboma za dodajanje/odstranjevanje. */
@@ -27,6 +30,7 @@ export default function ItemRows({
   itemLabel,
   notePlaceholder = "Opomba",
   onAdd,
+  withDate = false,
 }: ItemRowsProps) {
   function update(index: number, patch: Partial<ItemFields>) {
     onChange(items.map((item, i) => (i === index ? { ...item, ...patch } : item)));
@@ -50,13 +54,23 @@ export default function ItemRows({
             />
           </div>
           <div className="min-w-0 flex-1">
-            <Input
-              id={`${idPrefix}-note-${index}`}
-              placeholder={notePlaceholder}
-              aria-label={`Opis ${itemLabel}`}
-              value={item.note}
-              onChange={(e) => update(index, { note: e.target.value })}
-            />
+            {withDate ? (
+              <Input
+                id={`${idPrefix}-date-${index}`}
+                type="date"
+                aria-label={`Datum ${itemLabel}`}
+                value={item.date ?? ""}
+                onChange={(e) => update(index, { date: e.target.value })}
+              />
+            ) : (
+              <Input
+                id={`${idPrefix}-note-${index}`}
+                placeholder={notePlaceholder}
+                aria-label={`Opis ${itemLabel}`}
+                value={item.note}
+                onChange={(e) => update(index, { note: e.target.value })}
+              />
+            )}
           </div>
           {index === items.length - 1 ? (
             <Button

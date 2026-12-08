@@ -8,6 +8,7 @@ import MonthIcon from "@/components/projects/MonthIcon";
 import ProjectCard from "@/components/projects/ProjectCard";
 import TaxObligationsButton from "@/components/projects/TaxObligationsButton";
 import SumHoursButton from "@/components/projects/SumHoursButton";
+import QuickHoursMenu from "@/components/calendar/QuickHoursMenu";
 import { formatEUR } from "@/lib/utils/currency";
 import { isReadOnlyViewer } from "@/lib/sharing";
 import { formatDateKey } from "@/lib/utils/date";
@@ -92,6 +93,7 @@ export default async function ProjektiPage() {
               </Button>
             </Link>
           )}
+          {!readOnly && projects.length > 0 && <QuickHoursMenu compact />}
           {clients.length > 0 && (
             <SumHoursButton
               clients={clients.map((c) => ({ id: c.id, company_name: c.company_name }))}
@@ -101,6 +103,7 @@ export default async function ProjektiPage() {
                 client_id: p.client_id,
                 work_dates: p.work_dates,
                 day_hours: p.day_hours,
+                revenue: p.revenue,
               }))}
             />
           )}
