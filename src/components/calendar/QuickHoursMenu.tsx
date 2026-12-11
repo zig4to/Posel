@@ -10,7 +10,7 @@ import clsx from "@/lib/utils/clsx";
 import { createClient } from "@/lib/supabase/client";
 import { getProjectsInRange } from "@/lib/data/projects";
 import { quickDayEntryAction } from "@/actions/projects";
-import { formatDateKey, getMonthRange } from "@/lib/utils/date";
+import { formatDateKey, formatFullDate, getMonthRange } from "@/lib/utils/date";
 import { isMealItemFor, mealPlace } from "@/lib/utils/meal";
 import { FUEL_ROUTES, formatHours, formatKm } from "@/lib/utils/projectCosts";
 
@@ -52,6 +52,37 @@ function ClockPlusIcon() {
 
 type Step = "hours" | "fuel" | "meal" | "confirm";
 
+/** "YYYY-MM-DD" → lokalni Date. */
+function keyToDate(key: string): Date {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+/** Kratek prikaz dneva, npr. "10. 12.". */
+function dayMonth(key: string): string {
+  const date = keyToDate(key);
+  return `${date.getDate()}. ${date.getMonth() + 1}.`;
+}
+
+function HistoryIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-4 w-4 flex-shrink-0"
+      aria-hidden="true"
+    >
+      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l4 2" />
+    </svg>
+  );
+}
+
 function parseNum(value: string): number {
   return value.trim() ? Number(value.replace(",", ".")) : 0;
 }
@@ -76,6 +107,8 @@ function ChevronLeftIcon() {
 /**
  * Hiter vpis ur za današnji dan: najprej izbira projekta (samo projekti
  * tekočega meseca), nato vpis ur. Ure se zapišejo izbranemu projektu za danes.
+ * Z gumbom "Vnesi za nazaj" se izbere pretekli dan (včeraj ali poljuben datum);
+ * nato je postopek enak, le projekti so iz meseca izbranega dne.
  */
 export default function QuickHoursMenu({
   onSaved,
@@ -99,11 +132,22 @@ export default function QuickHoursMenu({
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const rootRef = useRef<HTMLDivElement>(null);
+  // Dan, za katerega vpisujemo (privzeto danes), in izbira preteklega dne.
+  const [entryDate, setEntryDate] = useState(() => formatDateKey(new Date()));
+  const [pickingDate, setPickingDate] = useState(false);
+  const [customDate, setCustomDate] = useState("");
+  // Prepreči, da bi počasnejše nalaganje prepisalo novejši seznam projektov.
+  const loadSeq = useRef(0);
   // Na mobilnem je vrstica z gumbi drsna (overflow), zato meni fiksno
   // poravnamo na desni rob zaslona (kot pri meniju Filter).
   const [mobilePanelStyle, setMobilePanelStyle] = useState<CSSProperties | undefined>();
 
   const todayKey = formatDateKey(new Date());
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const yesterdayKey = formatDateKey(yesterday);
+  const isToday = entryDate === todayKey;
+  const dayLabel = isToday ? "danes" : dayMonth(entryDate);
 
   useEffect(() => {
     if (!open) return;
@@ -138,16 +182,36 @@ export default function QuickHoursMenu({
     };
   }, [open]);
 
-  async function loadProjects() {
-    const now = new Date();
-    const { from, to } = getMonthRange(now.getFullYear(), now.getMonth());
+  async function loadProjects(dateKey: string) {
+    const seq = ++loadSeq.current;
+    const day = keyToDate(dateKey);
+    const { from, to } = getMonthRange(day.getFullYear(), day.getMonth());
     try {
       const data = await getProjectsInRange(createClient(), from, to);
-      setProjects(data);
+      if (seq === loadSeq.current) setProjects(data);
     } catch {
+      if (seq !== loadSeq.current) return;
       setProjects([]);
       setError("Projektov ni bilo mogoče naložiti.");
     }
+  }
+
+  /** Preklopi na vpis za izbran dan in naloži projekte njegovega meseca. */
+  function chooseDate(dateKey: string) {
+    setEntryDate(dateKey);
+    setPickingDate(false);
+    setSelected(null);
+    setError(null);
+    setProjects(null);
+    loadProjects(dateKey);
+  }
+
+  function submitCustomDate() {
+    if (!customDate || customDate > todayKey) {
+      setError("Izberi pretekli datum.");
+      return;
+    }
+    chooseDate(customDate);
   }
 
   function toggleOpen() {
@@ -158,24 +222,28 @@ export default function QuickHoursMenu({
     setSelected(null);
     setError(null);
     setProjects(null);
+    setPickingDate(false);
+    setCustomDate("");
+    setEntryDate(todayKey);
     setOpen(true);
-    loadProjects();
+    loadProjects(todayKey);
   }
 
   function pickProject(project: ProjectWithClient) {
     setSelected(project);
     setError(null);
-    const existing = project.day_hours?.[todayKey];
+    const existing = project.day_hours?.[entryDate];
     setHours(existing ? String(existing).replace(".", ",") : "");
-    // Gorivo: privzeto relacija LJ – KR – LJ, razen če je za danes že vpisan km.
-    const existingKm = project.day_km?.[todayKey];
+    // Gorivo: privzeto relacija LJ – KR – LJ in pol (s prijateljem), razen če
+    // je za ta dan že vpisan km — takrat ostane shranjena izbira.
+    const existingKm = project.day_km?.[entryDate];
     setKm(String(existingKm ?? FUEL_ROUTES[0].km).replace(".", ","));
     setShared(
-      existingKm ? (project.fuel_shared_dates ?? []).includes(todayKey) : false
+      existingKm ? (project.fuel_shared_dates ?? []).includes(entryDate) : true
     );
-    const mealItem = (project.cost_items ?? []).find((i) => isMealItemFor(i, todayKey));
+    const mealItem = (project.cost_items ?? []).find((i) => isMealItemFor(i, entryDate));
     setMeal(mealItem ? String(mealItem.amount).replace(".", ",") : "");
-    setPlace(project.day_places?.[todayKey] ?? (mealItem ? mealPlace(mealItem.note) : ""));
+    setPlace(project.day_places?.[entryDate] ?? (mealItem ? mealPlace(mealItem.note) : ""));
     setStep("hours");
   }
 
@@ -214,7 +282,7 @@ export default function QuickHoursMenu({
     startTransition(async () => {
       const result = await quickDayEntryAction({
         id: selected.id,
-        date: todayKey,
+        date: entryDate,
         hours: parseNum(hours),
         km: parseNum(km),
         shared,
@@ -252,22 +320,97 @@ export default function QuickHoursMenu({
           style={mobilePanelStyle}
           className="absolute right-0 z-20 mt-2 w-72 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-700 dark:bg-gray-800 dark:shadow-black/40 sm:left-0 sm:right-auto"
         >
-          {!selected ? (
+          {pickingDate ? (
+            <form
+              className="space-y-3 p-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitCustomDate();
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setPickingDate(false);
+                }}
+                className="flex w-full items-center gap-1.5 text-left text-sm font-medium text-gray-700 dark:text-gray-200"
+              >
+                <ChevronLeftIcon />
+                Vnesi za nazaj
+              </button>
+              <button
+                type="button"
+                onClick={() => chooseDate(yesterdayKey)}
+                className={clsx(
+                  chipClass(),
+                  "flex w-full items-center justify-between gap-2 text-left"
+                )}
+              >
+                <span className="font-medium">Včeraj</span>
+                <span className="text-xs text-gray-500 dark:text-gray-400">
+                  {formatFullDate(yesterday)}
+                </span>
+              </button>
+              <div>
+                <label
+                  htmlFor="quick-date"
+                  className="mb-1 block text-xs text-gray-500 dark:text-gray-400"
+                >
+                  Ali izberi datum
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="quick-date"
+                    type="date"
+                    max={yesterdayKey}
+                    value={customDate}
+                    onChange={(e) => setCustomDate(e.target.value)}
+                    className={INPUT_CLASS}
+                  />
+                  <Button type="submit" className="flex-shrink-0">
+                    Naprej
+                  </Button>
+                </div>
+              </div>
+              {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+            </form>
+          ) : !selected ? (
             <>
-              <p className="border-b border-gray-200 px-3 py-2 text-xs font-medium text-gray-500 dark:border-gray-700 dark:text-gray-400">
-                Projekt (ta mesec)
-              </p>
+              <div className="border-b border-gray-200 px-3 py-2 dark:border-gray-700">
+                <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                  {isToday
+                    ? "Projekt (ta mesec)"
+                    : `Projekt – ${formatFullDate(keyToDate(entryDate))}`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isToday) {
+                      setError(null);
+                      setCustomDate("");
+                      setPickingDate(true);
+                    } else {
+                      chooseDate(todayKey);
+                    }
+                  }}
+                  className="mt-1.5 inline-flex items-center gap-1.5 rounded-md border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-700"
+                >
+                  <HistoryIcon />
+                  {isToday ? "Vnesi za nazaj" : "Nazaj na danes"}
+                </button>
+              </div>
               <div className="max-h-72 overflow-y-auto p-1">
                 {projects === null && (
                   <p className="px-3 py-2 text-sm text-gray-400 dark:text-gray-500">Nalagam …</p>
                 )}
                 {projects?.length === 0 && !error && (
                   <p className="px-3 py-2 text-sm text-gray-400 dark:text-gray-500">
-                    Ta mesec ni projektov.
+                    {isToday ? "Ta mesec ni projektov." : "Ta mesec ni bilo projektov."}
                   </p>
                 )}
                 {projects?.map((project) => {
-                  const todayHours = project.day_hours?.[todayKey];
+                  const dayHours = project.day_hours?.[entryDate];
                   return (
                     <button
                       key={project.id}
@@ -282,9 +425,9 @@ export default function QuickHoursMenu({
                           {project.clients?.company_name ?? "Neznan partner"}
                         </span>
                       </span>
-                      {todayHours ? (
+                      {dayHours ? (
                         <span className="flex-shrink-0 text-xs text-gray-500 dark:text-gray-400">
-                          danes {formatHours(todayHours)}
+                          {dayLabel} {formatHours(dayHours)}
                         </span>
                       ) : null}
                     </button>
@@ -319,6 +462,11 @@ export default function QuickHoursMenu({
                 <span className="min-w-0 truncate font-medium">
                   {selected.name || "Brez imena"}
                 </span>
+                {!isToday && (
+                  <span className="ml-auto flex-shrink-0 text-xs text-gray-500 dark:text-gray-400">
+                    {dayLabel}
+                  </span>
+                )}
               </button>
 
               {step === "hours" && (
@@ -328,7 +476,7 @@ export default function QuickHoursMenu({
                       htmlFor="quick-hours"
                       className="mb-1 block text-xs text-gray-500 dark:text-gray-400"
                     >
-                      Ure za danes
+                      Ure za {isToday ? "danes" : formatFullDate(keyToDate(entryDate))}
                     </label>
                     <div className="flex gap-2">
                       <input
@@ -369,19 +517,19 @@ export default function QuickHoursMenu({
                   <div className="flex gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setShared(false)}
-                      aria-pressed={!shared}
-                      className={chipClass(!shared)}
-                    >
-                      Sam
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => setShared(true)}
                       aria-pressed={shared}
                       className={chipClass(shared)}
                     >
                       Pol (s prijateljem)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShared(false)}
+                      aria-pressed={!shared}
+                      className={chipClass(!shared)}
+                    >
+                      Sam
                     </button>
                   </div>
                   <div className="flex flex-col gap-1.5">
